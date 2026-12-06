@@ -28,7 +28,7 @@
   <div class="wrap">
     <a class="pill" href="#lyrics-when-amazon-has-none"><b>New in 1.3</b> Lyrics for songs Amazon doesn't have &rarr;</a>
     <h1>Every lyric in <span>your language</span>,<br>in any script</h1>
-    <p class="lead">Lyrics Translate &amp; Romanize for Amazon Music is a free Microsoft Edge extension. It translates the lyrics in the Amazon Music web player (music.amazon.com) as they scroll, and adds an easy-to-read romanization under lines written in Japanese, Korean, Chinese, Cyrillic, Arabic, Hindi, Thai, Greek, Hebrew and other non-Latin scripts. And when Amazon has no lyrics for a song, it finds synced lyrics on LRCLIB and shows them in the full view, right where Amazon's own lyrics would be.</p>
+    <p class="lead">Lyrics Translate &amp; Romanize for Amazon Music is a free Microsoft Edge extension. It translates the lyrics in the Amazon Music web player (music.amazon.com) as they scroll, and adds an easy-to-read romanization under lines written in Japanese, Korean, Chinese, Cyrillic, Arabic, Hindi, Thai, Greek, Hebrew and other non-Latin scripts. And when Amazon has no lyrics for a song, or they end well before the song does, it finds lyrics on LRCLIB and shows them in the full view, right where Amazon's own lyrics would be.</p>
     <div class="buttons">
       <a class="btn primary" href="https://microsoftedge.microsoft.com/addons/detail/lyrics-translate-romanize-for-amazon-music/jjfhmmdjbkcamelimddcogoopaljflff">Get it on Microsoft Edge<span class="bver" data-ver="store"></span></a>
       <a class="btn" href="https://github.com/NoodlesNom/lyrics-translate-for-amazon-music/releases/latest" title="Download the ZIP and load it unpacked">Get it on GitHub<span class="bver" data-ver="github"></span></a>
@@ -46,13 +46,13 @@
     <p class="sub">Everything happens inside the lyrics view you already use. Open a song's lyrics in the Amazon Music web player and the extension does the rest.</p>
     <div class="grid">
       <div class="card new"><div class="icon">♪</div><span class="tag">New in 1.3</span><h3>Lyrics for songs Amazon doesn't have</h3>
-        <p>No lyrics on Amazon? The extension looks the song up on <a href="https://lrclib.net">LRCLIB</a>, a free, open lyrics database, and shows the lyrics in Amazon's full view, in the same spot and style as Amazon's own, with the current line highlighted as the song plays. Translated and romanized too.</p></div>
+        <p>No lyrics on Amazon, or they stop well before the song ends? The extension looks the song up on <a href="https://lrclib.net">LRCLIB</a>, a free, open lyrics database, and shows the lyrics in Amazon's full view, in the same spot and style as Amazon's own, with the current line highlighted as the song plays. Translated and romanized too.</p></div>
       <div class="card"><div class="icon">G</div><h3>Gemini or Google Translate</h3>
         <p>Use the free Google Translate web service with no key or account, or paste your own free Gemini API key for natural translations that use the whole song as context. The key is saved only in your browser.</p></div>
       <div class="card"><div class="icon">⇄</div><h3>Automatic fallback</h3>
         <p>If Gemini hits a quota, rejects the key, times out (20 s) or sends an unexpected reply, that song is translated with Google Translate instead, without interrupting you. Gemini is retried after a short pause.</p></div>
       <div class="card"><div class="icon">Aa</div><h3>Romanization</h3>
-        <p>Non-Latin lines get a romanization in small text: romaji for Japanese, pinyin for Chinese, Revised Romanization for Korean, plus Cyrillic, Arabic, Hebrew, Devanagari, Thai, Greek and more. Latin-script lines never get one.</p></div>
+        <p>Non-Latin lines get a romanization in small text: romaji for Japanese, pinyin or Jyutping for Chinese (a per-song Auto / Pinyin / Jyutping control), Revised Romanization for Korean, plus Cyrillic, Arabic, Hebrew, Devanagari, Thai, Greek and more. Latin-script lines never get one.</p></div>
       <div class="card"><div class="icon">⤒</div><h3>Translation as the main line</h3>
         <p>By default the translation replaces the original as the big, bold line, with the romanization underneath. Turn on <b>Original lyrics</b> in the popup to keep the original big and show the extras in small text.</p></div>
       <div class="card"><div class="icon">◉</div><h3>Floating button</h3>
@@ -70,13 +70,13 @@
     <div class="split" id="lyrics-when-amazon-has-none">
       <div class="media"><img src="img/6-lrclib-fullview.png" width="1471" height="818" alt="Invented English lyric lines on a blue demo background, the current line highlighted in white, with a small Lyrics from LRCLIB credit under the last line."></div>
       <div><span class="tag">New in 1.3</span><h3>Lyrics for songs Amazon doesn't have</h3>
-        <p>Some songs have no lyrics on Amazon Music. When that happens, the extension finds <b>synced lyrics</b> on <a href="https://lrclib.net">LRCLIB</a> and shows them in the <b>full view</b>, in the same place and style as Amazon's own lyrics.</p>
+        <p>Some songs have no lyrics on Amazon Music, or Amazon's lyrics end well before the song does. When that happens, the extension finds lyrics on <a href="https://lrclib.net">LRCLIB</a> and shows them in the <b>full view</b>, in the same place and style as Amazon's own lyrics.</p>
         <ul class="ticks">
           <li>The current line is highlighted and follows playback, seeks and pauses.</li>
           <li>Translation and romanization work just like on Amazon's lyrics.</li>
           <li>If LRCLIB only has a romanization (romaji, pinyin, Korean romanization), it becomes the small romanization line under the translation, and a copy in the original script wins when there is one. With Gemini, <b>Original lyrics</b> shows a marked guess (≈) of the original script.</li>
           <li>The popup's <b>This song</b> line shows the title, artist and where the lyrics came from.</li>
-          <li>Only the song's title, artist and duration are sent to lrclib.net. Turn it off anytime with <b>Find lyrics when Amazon has none</b>.</li>
+          <li>Only the song's title, artist and duration are sent to lrclib.net. Turn it off anytime with <b>Find lyrics when Amazon has none or they end early</b>.</li>
         </ul></div>
     </div>
     <div class="split rev">
@@ -104,13 +104,13 @@
     <div class="popup-wrap">
       <div class="popup-img"><img src="img/popup.png" width="644" height="786" alt="The extension popup: target language, translator, Gemini status, this song's title, artist and status, a note that the lyrics were added from LRCLIB, the Translate this song button, text size, toggles including Find lyrics when Amazon has none, and the saved-songs counter."></div>
       <dl class="controls">
-        <dt>Translate to</dt><dd>Target language: 23 languages, including English, Spanish, French, German, Japanese, Korean, Chinese (Simplified and Traditional), Arabic, Hindi and more.</dd>
+        <dt>Translate to</dt><dd>Target language: 24 languages, including English, Spanish, French, German, Japanese, Korean, Chinese (Simplified and Traditional), Cantonese (Traditional), Arabic, Hindi and more.</dd>
         <dt>Translator</dt><dd><b>Gemini (needs key)</b> or <b>Google Translate</b>. Gemini is picked automatically once you save a key.</dd>
         <dt>Gemini status dot</dt><dd><span class="dot g"></span>Gemini working, last reply 2 min ago · <span class="dot a"></span>Using Google (quota hit, timed out, error or unexpected reply) · <span class="dot r"></span>Invalid key · <span class="dot n"></span>No key, not used yet, or Google selected. When it says <b>No key</b>, a <b>Set key</b> link next to it opens the settings page. While Gemini is selected, the floating button shows the same dot.</dd>
-        <dt>This song</dt><dd>The current song's title and artist, its detected language(s) and state, for example "Japanese + English · Translated with Gemini (from cache)", "English · Already in English, no translation needed" or "Translating…". For songs Amazon has no lyrics for, a second line says where the lyrics came from: "Lyrics added from LRCLIB (synced)", or "Amazon has no lyrics; none found on LRCLIB". If LRCLIB only had a romanization, it says so, for example "LRCLIB lyrics were already romanized (Japanese) · original script guessed by Gemini".</dd>
+        <dt>This song</dt><dd>The current song's title and artist, its detected language(s) and state, for example "Japanese + English · Translated with Gemini (from cache)", "English · Already in English, no translation needed" or "Translating…". For Chinese songs, a <b>Chinese romanization</b> control (Auto, Pinyin, or Jyutping) applies only to that song. For songs Amazon has no lyrics for, a second line says where the lyrics came from: "Lyrics added from LRCLIB (synced)", or "Amazon has no lyrics; none found on LRCLIB". If LRCLIB only had a romanization, it says so, for example "LRCLIB lyrics were already romanized (Japanese) · original script guessed by Gemini".</dd>
         <dt>Translate this song</dt><dd>Translates the open song again with the selected translator and stops it being skipped.</dd>
         <dt>Text size</dt><dd>Small (85%), Default, Large (120%) or Extra large (145%).</dd>
-        <dt>Toggles</dt><dd>Under <b>Show</b>: Romanization, Translation, Original lyrics and Floating button. Below them, <b>Find lyrics when Amazon has none</b> (on by default; turn it off and nothing is ever sent to LRCLIB).</dd>
+        <dt>Toggles</dt><dd>Under <b>Show</b>: Romanization, Translation, Original lyrics and Floating button. Below them, <b>Find lyrics when Amazon has none or they end early</b> (on by default; turn it off and nothing is ever sent to LRCLIB).</dd>
         <dt>Saved songs</dt><dd>For example "Saved songs: 12 (Gemini 8 · Google 6) · ~0.3 MB": how many songs are cached, how many are fully translated by each translator, and roughly how much storage is used.</dd>
         <dt>Check for updates</dt><dd>Unpacked copies from GitHub only: a small link at the bottom of the popup that asks GitHub for the latest version and shows "You're up to date (vX.Y.Z)" or "Update available: vX.Y.Z · Download" with a one-line how-to. They also check on their own about once a day and put a small NEW badge on the icon when an update is out. Store copies don't show it; Edge updates them.</dd>
         <dt>Settings</dt><dd>The link at the top of the popup. Opens the settings page, where you save, test or remove your Gemini key.</dd>
@@ -124,6 +124,7 @@
     <h2>What's new</h2>
     <p class="sub">Recent versions, newest first. Full history and downloads in the <a href="https://github.com/NoodlesNom/lyrics-translate-for-amazon-music/releases">releases</a>.</p>
     <div class="changelog">
+      <div class="card"><h3>1.3.12</h3><p>When Amazon's lyrics stop well before the song ends, lyrics from LRCLIB are shown in the same box.</p><p>Cantonese is a translation target. Chinese songs get a per-song Auto / Pinyin / Jyutping control; with Gemini selected, Auto decides Cantonese vs Mandarin from the song.</p><p>LRCLIB uses the playing audio's real length, even when the progress bar shows a shorter time, and prefers a match at that length over a timed copy a few seconds away (often a different recording). A nearby timed copy is used when nothing is that close.</p><p>A timed line is no longer left lit through a long gap with no following line.</p><p>Chinese songs show their language in the popup again. Han lyrics are no longer labelled English when Google auto-detect reports English for them.</p></div>
       <div class="card"><h3>1.3.11</h3><p>Fixed songs that mix English and Japanese showing "from cache" with no translation.</p><p>Lyrics stay visible when the three-dots menu is open.</p><p>LRCLIB lyrics use the taller box.</p><p>Songs already in your language no longer take up space in the lyrics cache.</p></div>
       <div class="card"><h3>1.3.10</h3><p>Slightly improved performance.</p><p>Songs that were translated by Google are re-translated in the background with Gemini, to increase quality.</p><p>Text resize delays are shorter.</p></div>
       <div class="card"><h3>1.3.9</h3><p>Fixed lyrics caching.</p><p>Lyrics keep being collected if the window is covered or minimized.</p></div>
@@ -187,7 +188,7 @@
     <div class="grid five">
       <div class="card"><h3>No data collection</h3><p>The developer collects nothing. There are no analytics, no trackers, no accounts and no servers of our own.</p></div>
       <div class="card"><h3>What is sent, and where</h3><p>Only the lyric lines on screen are sent to Google Translate, and to Google Gemini if you added your own key, only to translate or romanize them (or, for lyrics that are already romanized, for Gemini to guess the original script). No cookies, song history or other data.</p></div>
-      <div class="card"><h3>LRCLIB, only when needed</h3><p>Only for songs Amazon has no lyrics for, the song's title, artist and duration are sent to <a href="https://lrclib.net">lrclib.net</a> to find lyrics. No personal data, no account. Switch it off with <b>Find lyrics when Amazon has none</b>.</p></div>
+      <div class="card"><h3>LRCLIB, only when needed</h3><p>Only for songs Amazon has no lyrics for, or whose lyrics end well before the song does, the song's title, artist and duration are sent to <a href="https://lrclib.net">lrclib.net</a> to find lyrics. No personal data, no account. Switch it off with <b>Find lyrics when Amazon has none or they end early</b>.</p></div>
       <div class="card"><h3>Update check (unpacked only)</h3><p>Copies installed with Load unpacked ask GitHub's public API for the latest version number about once a day and when you press <b>Check for updates</b>. Nothing personal is sent. Store copies never do.</p></div>
       <div class="card"><h3>Stored in your browser</h3><p>Your Gemini key, the translation cache and the LRCLIB lyrics cache stay in local extension storage; your settings are in sync storage. Removing the extension clears them.</p></div>
     </div>

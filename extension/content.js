@@ -39,6 +39,7 @@
   const results = new Map();   // line text -> { r, t } for settings.tl
   const retryAt = new Map();   // line text -> timestamp after a failed request
   const inflight = new Set();
+  let lastAsk = null; // last translation request, so a per-song romanization change can be retried
   const blocks = new Set();
   const marks = new WeakMap(); // h4 -> "gen\u0001text" it was annotated for (no attributes written to React nodes)
   let timer = 0, dead = false, lastSig = '', sigAt = 0, gen = 0; // gen changes when language/translator/song changes
@@ -103,13 +104,13 @@
     const amazon = findLines();
     // Full lyrics view: our own list from the TrackLyricsPage response, at full size.
     // Amazon's lyric scroller is never moved, including before that response and when it is empty.
-    // Rows are hidden only once those lines exist. Lyric-less songs use LRCLIB only.
+    // Rows are hidden only once those lines exist. Lyric-less songs, and songs whose Amazon lines stop early, use LRCLIB.
     const azOn = syncAmazonStage(amazon);
     const playingNow = player();
     const answered = playingNow && captureFor(playingNow.asin);
     checkLrc(azOn || amazon.length > 0 || !!(answered && answered.lines.length));
     if (!settings.rom && !settings.trans) return;
-    const lrcMode = !azOn && !amazon.length && !!lrc;
+    const lrcMode = !azOn && !!lrc && (lrc.replaceAmazon || !amazon.length);
     const hosts = azOn ? az.els : lrcMode ? lrc.els : amazon;
     const rows = [];
     const texts = [];
@@ -167,7 +168,7 @@
     if ((need.size || upgrade) && wait > 0) return schedule(wait);
     if (need.size) request([...new Set(texts)], key, null, lrcMode ? lrc.roman : null); // the whole song, so Gemini gets full context
     else if (upgrade) request([...new Set(texts)], key, null, lrcMode ? lrc.roman : null, true);
-    else if (texts.length) touchSeen(key);
+    else if (texts.length) { lastAsk = { lines: [...new Set(texts)], key, roman: lrcMode ? lrc.roman : null }; touchSeen(key); } // a cache hit also needs a later per-song romanization change to re-ask
   }
 
   function resetSongState(key) {
@@ -197,6 +198,16 @@
   let googleOnly = new Set();
   const repaint = new Set(); // line texts whose on-screen translation must be redrawn
   const latinLine = (l) => !NON_LATIN.test(l);
+  const latinSl = (sl) => /^(en|es|fr|de|it|pt|nl|sv|da|nb|no|fi|pl|cs|sk|ro|hu|tr|id|ms|vi|ca|eu|gl|cy|ga|af|sw|la)\b/i.test(sl || '');
+  const LOOKALIKE = new Map('аa еe оo рp сc уy хx іi јj ѕs ԁd ԛq ԝw һh ӏl АA ВB ЕE КK МM НH ОO РP СC ТT ХX ІI ЈJ ЅS ҮY ΑA ΒB ΕE ΖZ ΗH ΙI ΚK ΜM ΝN ΟO ΡP ΤT ΥY ΧX οo ιi νv κk ρp'
+    .split(' ').map((p) => [...p]));
+  const latinize = (line) => {
+    const letters = [...line].filter((c) => /\p{L}/u.test(c));
+    const foreign = letters.filter((c) => NON_LATIN.test(c));
+    if (!foreign.length || foreign.length * 2 >= letters.length || !foreign.every((c) => LOOKALIKE.has(c))) return line;
+    return [...line].map((c) => LOOKALIKE.get(c) || c).join('');
+  };
+  const realNonLatin = (l) => NON_LATIN.test(latinize(l));
   // Same test as cachedTranslation() in background.js: any line with a non-empty translation for tl.
   const hasTranslation = (entry, tl) => !!(entry && entry.lines) && Object.values(entry.lines).some((c) => c && ((c.t && c.t[tl]) || (c.g && c.g[tl])));
   function warmCache(key) {
@@ -228,6 +239,9 @@
         const fromGem = gemOn && c.g && tl in c.g;
         const t = fromGem ? c.g[tl] : (c.t && tl in c.t ? c.t[tl] : undefined);
         if (t === undefined) continue;
+        // Empty "already in English" cells on Han (or other non-Latin) lines are a Google auto-detect
+        // error, not a finished result. Leave them out so scan() asks again.
+        if (t === '' && !fromGem && realNonLatin(line) && latinSl(c.sl || '')) continue;
         // A line already painted this session is still a cache hit. Skipping it used to leave
         // fromStore false, so a return to this song never said "from cache".
         fromStore = true;
@@ -267,7 +281,9 @@
     if (!keep) lines.forEach((l) => inflight.add(l));
     let resp;
     try {
-      resp = chrome.runtime.sendMessage({ type: 'lyrics', key, lines, tl, force: !!done, roman: roman || undefined });
+      const p = player();
+      lastAsk = { lines, key, roman: roman || null };
+      resp = chrome.runtime.sendMessage({ type: 'lyrics', key, lines, tl, force: !!done, roman: roman || undefined, title: p && p.title, artist: p && p.artist });
     } catch (e) { return shutdown(); } // extension was reloaded/removed
     resp.then((res) => {
       const sameSong = currentSongKey === key;
@@ -486,7 +502,7 @@
   // its cache live in background.js. The result is shown ONLY in the full view, in the spot where Amazon's own lyrics
   // appear (right of the art), styled like them; on the normal page nothing is shown (the popup says where to look).
   const SETTLE_MS = 1800;
-  const LRC_RETRY_MS = 60000, LRC_TRIES = 3, LRC_LEAD = 0.15;
+  const LRC_RETRY_MS = 60000, LRC_TRIES = 3, LRC_LEAD = 0.15, LRC_HOLD = 12;
   let lrc = null;             // shown lyrics: { id, key, root, scroll, list, els, times, active, synced }
   let seen = { sig: '', since: 0 }, lrcId = '', lrcTimer = 0, lrcTick = 0, lastMini = null;
   const lrcMemo = new Map();  // song id -> { state: pending|found|none|error, data, retryAt, tries }
@@ -674,10 +690,11 @@
     if (!all.length) all = [...document.querySelectorAll(ANY_SLIDER)].filter((e) => PLAYBACK.test(e.getAttribute('aria-label')));
     return all.find(visible) || all[0] || null;
   }
-  function readClock() {
-    const media = [...document.querySelectorAll('audio, video')].find((m) => m.duration > 0 && isFinite(m.duration));
-    if (media) return { pos: media.currentTime, dur: media.duration, playing: !media.paused, exact: true };
-    const sl = slider();
+  // Playing media (Amazon's real player is a <video>; #montana-audio-element is a dummy) always
+  // wins over the slider, even when the two disagree: Amazon sometimes labels a long mix as the
+  // short-edit length. Next, a paused element whose duration matches the slider within 2 s.
+  // Then the slider. A leftover unmatched paused element is not used when a slider exists.
+  function sliderClock(sl) {
     if (!sl) return null;
     const t = (sl.getAttribute('aria-label') || '').match(TIMES) || [];
     let pos = t.length ? secs(t[0]) : null, dur = t.length > 1 ? secs(t[1]) : null;
@@ -687,8 +704,73 @@
       const unit = dur ? (Math.abs(span - dur) <= 2 ? 1 : Math.abs(span / 1000 - dur) <= 2 ? 1000 : 0) : span > 36000 ? 1000 : span > 1 && span !== 100 ? 1 : 0;
       if (unit) { pos = (now - min) / unit; if (!dur) dur = span / unit; }
     }
-    if (pos === null) return dur ? { pos: null, dur } : null;
-    return { pos, dur, playing: playing() };
+    if (pos === null) return dur ? { pos: null, dur, playing: playing(), source: 'slider' } : null;
+    return { pos, dur, playing: playing(), source: 'slider' };
+  }
+  function mediaEls() { return [...document.querySelectorAll('audio, video')]; }
+  function mediaReady(m) { return m && m.duration > 0 && isFinite(m.duration); }
+  function readClock() {
+    const all = mediaEls().filter(mediaReady);
+    const liveReady = mediaEls().find((m) => !m.paused && mediaReady(m));
+    const live = mediaEls().find((m) => !m.paused);
+    const fromSlider = sliderClock(slider());
+    // A playing element's currentTime and duration always win, including when they disagree with the slider.
+    if (liveReady) return { pos: liveReady.currentTime, dur: liveReady.duration, playing: true, exact: true, source: 'media-playing' };
+    // Duration not known yet: still follow this element's playhead, do not fall back to the slider.
+    if (live) return { pos: live.currentTime, dur: 0, playing: true, exact: true, source: 'media-playing' };
+    const matched = fromSlider && fromSlider.dur > 0 ? all.find((m) => Math.abs(m.duration - fromSlider.dur) <= 2) : null;
+    if (matched) return { pos: matched.currentTime, dur: matched.duration, playing: false, exact: true, source: 'media-slider' };
+    if (fromSlider) return fromSlider;
+    if (all[0]) return { pos: all[0].currentTime, dur: all[0].duration, playing: !all[0].paused, exact: true, source: 'media' };
+    return null;
+  }
+  // Duration for LRCLIB and the early-stop check: playing media first, then a paused element that
+  // matches the slider, then the slider. If a playing element exists but its duration is not known
+  // yet, wait briefly (see LRC_DUR_WAIT_MS) before falling back to the slider.
+  const LRC_DUR_WAIT_MS = 1500;
+  let lrcDurWaitAt = 0, lrcDurWaitId = '';
+  function waitingOnPlayingDuration(id) {
+    const live = mediaEls().find((m) => !m.paused);
+    if (!live || mediaReady(live)) {
+      if (lrcDurWaitId === id) { lrcDurWaitAt = 0; lrcDurWaitId = ''; }
+      return false;
+    }
+    if (lrcDurWaitId !== id) { lrcDurWaitAt = Date.now(); lrcDurWaitId = id; }
+    return Date.now() - lrcDurWaitAt < LRC_DUR_WAIT_MS;
+  }
+  function trackDuration() {
+    const c = readClock();
+    if (c && c.source === 'media-playing' && c.dur > 0) return c.dur;
+    const p = dead ? null : player();
+    const id = (p && p.id) || '';
+    if (waitingOnPlayingDuration(id)) return 0;
+    if (c && c.source !== 'media' && c.dur > 0) return c.dur;
+    const sl = sliderClock(slider());
+    return sl && sl.dur > 0 ? sl.dur : 0;
+  }
+  // Last end (or last start) of Amazon/LRCLIB timed lines, in seconds. Times from Amazon are milliseconds.
+  function lastTimedSec(lines, unit) {
+    let last = null;
+    for (const line of lines || []) {
+      const raw = line && (unit === 's' ? line[0] : (line.end != null ? line.end : line.start));
+      if (typeof raw === 'number' && isFinite(raw) && (last == null || raw > last)) last = raw;
+    }
+    return last == null ? null : unit === 's' ? last : last / 1000;
+  }
+  function amazonStopsEarly(pack, dur) {
+    const last = pack && lastTimedSec(pack.lines);
+    if (!(dur > 0) || last == null) return false;
+    return last < dur - Math.max(60, dur * 0.25);
+  }
+  function lrcCoversPastAmazon(data, pack) {
+    const az = pack && lastTimedSec(pack.lines);
+    const last = data && lastTimedSec(data.synced, 's');
+    return az != null && last != null && last >= az + 60;
+  }
+  function fmtTime(sec) {
+    if (!(sec >= 0)) return '';
+    const s = Math.floor(sec + 1e-9);
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
   }
   // Sub-second position from a clock that only changes once a second: re-anchor on every change, extrapolate while
   // playing (at most ~1.25 s past the last change, so a stalled or paused clock freezes the highlight), jump on seek.
@@ -707,38 +789,53 @@
 
   // Looks the song up as soon as it counts as lyric-less (also with the full view closed, so the popup can say lyrics
   // are ready); shows them only while the full view is open. Stage closed, song change or Amazon lines = removed.
+  // 1.3.12: also looks up when Amazon's timed lines stop well before the track does (see amazonStopsEarly). A longer
+  // LRCLIB match then replaces the short list; otherwise Amazon's lines stay.
   function checkLrc(amazonHasLines) {
     const p = dead ? null : player();
     const st = dead ? null : stageView();
-    const state = lyricsState(p, amazonHasLines, st);
+    const pack = p && captureFor(p.asin);
+    const short = !!(settings.lrclib && amazonHasLines && amazonStopsEarly(pack, trackDuration()));
+    const state = short ? 'none' : lyricsState(p, amazonHasLines, st);
     const id = settings.lrclib && state === 'none' ? p.id : '';
     lrcId = id;
     if (!id || !st || (lrc && lrc.id !== id)) hideLrc();
     if (!id) return;
     const m = lrcMemo.get(id);
-    if (!m || (m.state === 'error' && m.retryAt <= Date.now() && m.tries < LRC_TRIES)) return lookupLrc(p, m);
+    const duration = trackDuration();
+    // Background cache is keyed by duration (±3 s). If the real length arrived after a slider-based
+    // lookup, ask again so a 4:56 cache is not kept for an 8:01 file.
+    const durChanged = !!(m && duration > 0 && m.duration > 0 && Math.abs(m.duration - duration) > 3);
+    if (!m || durChanged || (m.state === 'error' && m.retryAt <= Date.now() && m.tries < LRC_TRIES)) return lookupLrc(p, durChanged ? null : m);
     if (!st) return;
+    if (short && !(m.state === 'found' && lrcCoversPastAmazon(m.data, pack))) {
+      if (lrc && lrc.replaceAmazon) hideLrc();
+      return;
+    }
+    // A list already on screen must be replaced when a later lookup (different duration) returned a different record.
+    if (lrc && m.state === 'found' && (lrc.recId !== m.data.id || (m.duration > 0 && lrc.lookupDur > 0 && Math.abs(lrc.lookupDur - m.duration) > 3))) hideLrc();
     if (lrc) return placeLrc(st);
-    if (m.state === 'found') showLrc(p, m.data, st);
+    if (m.state === 'found') showLrc(p, m.data, st, short ? pack : null, m.duration);
   }
 
   function lookupLrc(p, prev) {
-    const c = readClock();
-    const duration = c && c.dur;
-    if (!(duration > 0)) { clearTimeout(lrcTimer); lrcTimer = setTimeout(() => schedule(0), 1000); return; } // never look up without it
-    const m = { state: 'pending', tries: ((prev && prev.tries) || 0) + 1 };
+    const duration = trackDuration();
+    if (!(duration > 0)) { clearTimeout(lrcTimer); lrcTimer = setTimeout(() => schedule(0), 200); return; } // wait for the player duration (or, after a short wait, the slider)
+    const m = { state: 'pending', tries: ((prev && prev.tries) || 0) + 1, duration };
     lrcMemo.set(p.id, m);
     let resp;
     try {
       resp = chrome.runtime.sendMessage({ type: 'lrclib', key: p.key, title: p.title, artist: p.artist, duration });
     } catch (e) { return shutdown(); }
     resp.then((res) => {
+      if (lrcMemo.get(p.id) !== m) return; // a later lookup for a different duration replaced this one
       if (res && res.status === 'found') Object.assign(m, { state: 'found', data: res });
       else if (res && res.status === 'none') m.state = 'none';
       else Object.assign(m, { state: 'error', retryAt: Date.now() + Math.max(LRC_RETRY_MS, (res && res.retryMs) || 0) });
       if (m.state === 'error' && m.tries < LRC_TRIES) setTimeout(() => schedule(0), m.retryAt - Date.now() + 50);
       schedule(0);
     }, () => {
+      if (lrcMemo.get(p.id) !== m) return;
       Object.assign(m, { state: 'error', retryAt: Date.now() + LRC_RETRY_MS });
       if (!chrome.runtime || !chrome.runtime.id) shutdown();
     });
@@ -963,11 +1060,12 @@
     });
   }
   function hideAmazonRows(st) {
+    if (azSc && azSc.isConnected) { concealScroller(azSc); return; }
     const heads = columnHeads(st);
     const sc = lyricsScroller(heads);
-    if (sc) { azSc = sc; concealScroller(sc); return; }
+    if (sc && !sc.matches(STAGE_LYRICS)) { azSc = sc; concealScroller(sc); return; }
     const list = heads[0] && heads[0].parentElement && heads[0].parentElement.parentElement;
-    if (list && list !== document.body) { azSc = list; concealScroller(list); }
+    if (list && list !== document.body && !list.matches(STAGE_LYRICS)) { azSc = list; concealScroller(list); }
   }
   function watchAzHide(sc) {
     if (!az || !sc) return;
@@ -1128,6 +1226,13 @@
     if (!pack) { pullLyrics(p.asin); if (az) hideAmazonStage(); return false; }
     // TrackLyricsPage answered with nothing. Do not start the overlay and do not scroll.
     if (!pack.lines.length) { hideAmazonStage(); return false; }
+    // LRCLIB is covering a short Amazon list for this song: keep Amazon's rows hidden, don't paint them again.
+    if (lrc && lrc.replaceAmazon && lrc.id === p.id) {
+      if (az) dropAmazonStage(false);
+      hideAmazonRows(st);
+      if (azSc) watchAzHide(azSc);
+      return false;
+    }
     const track = playingTrack();
     if (az && track && az.track && track !== az.track) hideAmazonStage();
     showAmazonLines(pack, st, track);
@@ -1137,20 +1242,29 @@
   // Our own fixed-position element (a <body> child), NOT a child of Amazon's lyrics column: that column is React-managed
   // (it can be re-rendered or collapsed at any time, which would wipe foreign children), while a body child survives
   // re-renders and is simply placed over the empty spot. content.js keeps its box on Amazon's lyrics column (see placeStage).
-  function showLrc(p, data, st) {
+  function showLrc(p, data, st, pack, lookupDur) {
     const synced = Array.isArray(data.synced) && data.synced.length > 0;
     const rows = synced ? data.synced : (data.plain || []).map((t) => [null, t]);
     if (!rows.length || !document.body) return;
     const roman = data.roman ? { lang: data.roman, lines: data.romanLines || [] } : null;
+    const until = pack ? lastTimedSec(pack.lines) : null;
+    const replace = until != null;
     const stage = createStage({
       aria: 'Lyrics from LRCLIB',
-      credit: synced ? 'Lyrics from LRCLIB' : 'Lyrics from LRCLIB \u00b7 not synced',
-      creditTitle: 'Amazon has no lyrics for this song. These come from lrclib.net.',
+      credit: (synced ? 'Lyrics from LRCLIB' : 'Lyrics from LRCLIB \u00b7 not synced') + (replace ? ' \u00b7 Amazon\'s stop at ' + fmtTime(until) : ''),
+      creditTitle: replace
+        ? "Amazon's lyrics end well before the song does. These come from lrclib.net."
+        : 'Amazon has no lyrics for this song. These come from lrclib.net.',
       plain: !synced,
       pad: synced,
       specs: rows.map(([, text]) => ({ text, roman: !!(roman && roman.lines.includes(text)) })),
     });
-    lrc = { id: p.id, key: p.key, synced, roman, verdict: null, times: synced ? rows.map(([t]) => t) : [], ...stage };
+    lrc = { id: p.id, key: p.key, recId: data.id, lookupDur: lookupDur, synced, roman, verdict: null, times: synced ? rows.map(([t]) => t) : [], replaceAmazon: replace, ...stage };
+    if (replace) {
+      dropAmazonStage(false);
+      hideAmazonRows(st);
+      if (azSc) watchAzHide(azSc);
+    }
     document.body.appendChild(lrc.root);
     placeLrc(st);
     anchor = null;
@@ -1229,14 +1343,17 @@
   function tickLrc() {
     if (!lrc || dead) return;
     const st = stageView(), p = player();
-    if (!lrc.root.isConnected || !st || st.filled || !p || p.id !== lrc.id || findLines().length) {
-      if (lrc.root.isConnected && p && p.id === lrc.id && !findLines().length && lyricsOverflowOpen() && fullViewMounted()) {
+    const replace = !!lrc.replaceAmazon;
+    if (!lrc.root.isConnected || !st || (!replace && st.filled) || !p || p.id !== lrc.id || (!replace && findLines().length)) {
+      if (lrc.root.isConnected && p && p.id === lrc.id && (replace || !findLines().length) && lyricsOverflowOpen() && fullViewMounted()) {
+        if (replace) { hideAmazonRows(st); if (azSc) watchAzHide(azSc); }
         syncStageCover(lrc, st);
         return;
       }
       hideLrc();
       return schedule(0);
     }
+    if (replace) { hideAmazonRows(st); if (azSc) watchAzHide(azSc); }
     placeLrc(st);
     syncStageCover(lrc, st);
     if (!lrc.synced) return;
@@ -1245,7 +1362,10 @@
     const pos = position(c) + LRC_LEAD;
     let lo = 0, hi = lrc.times.length;
     while (lo < hi) { const mid = (lo + hi) >> 1; if (lrc.times[mid] <= pos) lo = mid + 1; else hi = mid; }
-    const i = lo - 1;
+    let i = lo - 1;
+    // A line is lit for at most LRC_HOLD s while a later line is still to come: a long stretch with no timed lines
+    // (an instrumental break, or lines the record never had) shows nothing instead of the last line. The final line stays.
+    if (i >= 0 && i + 1 < lrc.times.length && pos - lrc.times[i] > LRC_HOLD) i = -1;
     if (i === lrc.active) return;
     if (lrc.els[lrc.active]) lrc.els[lrc.active].classList.remove('amlt-stage-on');
     lrc.active = i;
@@ -1280,6 +1400,11 @@
     if (dead) return;
     if (area === 'local' ? changes.geminiStatus || changes.geminiKey : area === 'sync' && changes.translator) gDot();
     if (area === 'local' && changes.upd) uMark();
+    // Per-song Chinese romanization (Auto / Pinyin / Jyutping): re-ask as soon as the choice changes.
+    if (area === 'local' && lastAsk) {
+      const hk = 'hanRom:' + lastAsk.key;
+      if (changes[hk]) request(lastAsk.lines, lastAsk.key, null, lastAsk.roman);
+    }
     if (area !== 'sync') return;
     const prev = settings.tl + '|' + settings.translator;
     for (const k of Object.keys(settings)) if (changes[k]) settings[k] = changes[k].newValue;
@@ -1289,8 +1414,9 @@
     if (changes.lrclib) schedule(0); // on: look for the current song; off: our lyrics are removed by checkLrc
     // Only a new language/translator, or turning rom/trans on, can need new results; display-only changes
     // (size, original, floating button) never rescan, so they never message the background.
-    if (settings.tl + '|' + settings.translator !== prev) clearAll();
-    if (settings.tl + '|' + settings.translator !== prev || changes.rom || changes.trans) schedule(0);
+    const next = settings.tl + '|' + settings.translator;
+    if (next !== prev) clearAll();
+    if (next !== prev || changes.rom || changes.trans) schedule(0);
   });
 
   // Popup: the current song (its button and "This song" line), and force a fresh translation.
@@ -1299,9 +1425,9 @@
   chrome.runtime.onMessage.addListener((msg, _sender, send) => {
     let els = dead ? [] : findLines();
     const amazon = els.length > 0 || !!(az && az.root && az.root.isConnected);
-    const fromLrc = !amazon && !!lrc && !dead;
-    if (!dead && az && az.root.isConnected && az.els.length) els = az.els;
-    else if (fromLrc) els = lrc.els;
+    const fromLrc = !!lrc && !dead && (lrc.replaceAmazon || !amazon);
+    if (fromLrc) els = lrc.els;
+    else if (!dead && az && az.root.isConnected && az.els.length) els = az.els;
     const texts = els.map(lineText).filter((t) => /\p{L}/u.test(t));
     const p = dead ? null : player();
     const now = p ? { title: p.title, artist: p.artist, lyrics: lyricsState(p, amazon, stageView()), lrc: lrcStatus() } : {};

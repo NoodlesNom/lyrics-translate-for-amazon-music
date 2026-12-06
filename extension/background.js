@@ -1,5 +1,5 @@
 // Background service worker: translation requests (Gemini with the user's key, or Google Translate), LRCLIB lyrics
-// lookups (only for songs Amazon has no lyrics for), the cache, and (unpacked copies only) the update check.
+// lookups (songs Amazon has no lyrics for, or whose lyrics stop well before the track does), the cache, and (unpacked copies only) the update check.
 'use strict';
 
 // Google Translate web endpoints (same format; the second is tried if the first fails). Always used for romanization.
@@ -44,6 +44,24 @@ function latinize(line) {
 }
 const isLatin = (l) => !NON_LATIN.test(latinize(l));
 const scriptOf = (s) => (s = latinize(s), (SCRIPTS.find(([, re]) => re.test(s)) || [NON_LATIN.test(s) ? 'other' : 'latin'])[0]);
+// Google auto-detect sometimes returns "en" (or another Latin-script language) for Chinese or other
+// non-Latin lines. Trusting that used to drop the translation (sameLang(sl, tl)) and label the song English.
+const SL_FOR_SCRIPT = { han: 'zh-CN', kana: 'ja', hangul: 'ko', cyrillic: 'ru', arabic: 'ar', hebrew: 'he', devanagari: 'hi', thai: 'th', greek: 'el' };
+const SL_OK = {
+  han: /^(zh|yue)\b/, kana: /^ja\b/, hangul: /^ko\b/,
+  cyrillic: /^(ru|uk|bg|be|sr|mk|kk|ky|mn|tg)\b/, arabic: /^(ar|fa|ur|ps)\b/,
+  hebrew: /^(he|iw|yi)\b/, devanagari: /^(hi|mr|ne|sa)\b/, thai: /^th\b/, greek: /^el\b/,
+};
+const LATIN_SL = /^(en|es|fr|de|it|pt|nl|sv|da|nb|no|fi|pl|cs|sk|ro|hu|tr|id|ms|vi|ca|eu|gl|cy|ga|af|sw|la)\b/;
+function slFitsScript(sl, script) {
+  if (!sl || script === 'latin') return !!sl;
+  const re = SL_OK[script];
+  return re ? re.test(norm(sl)) : !LATIN_SL.test(norm(sl));
+}
+function slForScript(script, preferred) {
+  if (preferred && preferred !== 'auto' && slFitsScript(preferred, script)) return preferred;
+  return SL_FOR_SCRIPT[script] || 'auto';
+}
 const MOSTLY = 0.25; // a song counts as mostly Latin when at most this share of its lines are in another script
 
 const norm = (l) => (l || '').toLowerCase().replace(/^iw\b/, 'he');
@@ -51,6 +69,24 @@ const sameLang = (a, b) => {
   a = norm(a); b = norm(b);
   return a === b || (a.split('-')[0] === b.split('-')[0] && a.split('-')[0] !== 'zh');
 };
+// Chinese songs (Han, no kana): Gemini (when selected) judges Cantonese vs Mandarin from the whole song,
+// title and artist, and returns Jyutping or pinyin. A per-song popup choice can force one or the other.
+// Google (or the Gemini fallback) uses sl=yue / sl=zh-CN when forced, or when Gemini already labelled
+// the song; otherwise Auto leaves detection to Google (d[2] === 'yue' means Jyutping).
+function langLabel(tl) {
+  if (tl === 'yue') return 'Cantonese (Traditional Chinese characters)';
+  try { return `${new Intl.DisplayNames(['en'], { type: 'language' }).of(tl)} (${tl})`; } catch (e) { return tl; }
+}
+// Han text that is not Japanese (no kana in the song). Korean is Hangul, so it does not match.
+function looksChinese(lines) {
+  let han = 0, other = 0;
+  for (const l of lines) {
+    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(l)) return false;
+    if (/\p{Script=Han}/u.test(l)) han++;
+    else if (NON_LATIN.test(latinize(l))) other++;
+  }
+  return han > 0 && han > other;
+}
 // ---------- Romanized lyrics (v1.3.6): LRCLIB sometimes has only a romanization (Latin letters) of a Japanese, Korean or
 // Chinese song. detectRoman(lines) → { lang: 'ja' | 'ko' | 'zh' | '', lines: [the romanized lines] }.
 // Per word: does it split fully into syllables of Hepburn/kunrei romaji, Revised Romanization, or pinyin? Per line: a
@@ -264,11 +300,16 @@ function romTranslated(t, line, src, tl) {
   const words = plainWords(t), from = new Set(plainWords(line).filter((w) => !kept.has(w)));
   return !words.length || words.filter((w) => from.has(w)).length < words.length * 0.6;
 }
-async function handle({ key, lines, tl, force, roman }) {
+async function handle({ key, lines, tl, force, roman, title, artist }) {
   const sk = 'song:' + key;
   const skipK = 'skip:' + key;
-  const { [sk]: stored, [skipK]: skip, geminiKey, geminiStatus } = await chrome.storage.local.get([sk, skipK, 'geminiKey', 'geminiStatus']);
+  const romK = 'hanRom:' + key;
+  const { [sk]: stored, [skipK]: skip, [romK]: storedRom, geminiKey, geminiStatus } = await chrome.storage.local.get([sk, skipK, romK, 'geminiKey', 'geminiStatus']);
   const { translator } = await chrome.storage.sync.get('translator');
+  const mode = (storedRom === 'pinyin' || storedRom === 'jyutping') ? storedRom : 'auto';
+  const askHan = looksChinese(lines);
+  const hanR = (c) => (c && c.rm && Object.prototype.hasOwnProperty.call(c.rm, mode)) ? c.rm[mode] : undefined;
+  const setHanR = (c, r) => { c.r = r; (c.rm ||= {})[mode] = r; c.rs = mode; };
   const rm = roman && ROMAN[roman.lang] && Array.isArray(roman.lines) ? roman : null;
   // Already known to be in this target language: no Google detection, no Gemini, no lyric-line cache.
   // A stored real translation wins (and drops the marker). "Translate this song" (force) still runs.
@@ -297,6 +338,15 @@ async function handle({ key, lines, tl, force, roman }) {
   let changed = !!force || (!!rm && entry !== stored), geminiCode;
 
   // Google: romanization + translation (language detected per batch). Returns false if a request failed.
+  const slFor = (batch) => {
+    if (!batch.some((l) => scriptOf(l) === 'han')) return 'auto';
+    if (mode === 'jyutping') return 'yue';
+    if (mode === 'pinyin') return 'zh-CN';
+    const label = entry.hanLang;
+    if (label === 'yue') return 'yue';
+    if (label === 'zh' || label === 'zh-CN' || label === 'zh-TW') return 'zh-CN';
+    return 'auto';
+  };
   const google = async (list, perLine) => {
     let ok = true;
     const rom = list.filter(isRom);
@@ -321,13 +371,25 @@ async function handle({ key, lines, tl, force, roman }) {
     const single = perLine ? list.filter(isLatin) : [];
     for (const batch of [...batches(list.filter((l) => !single.includes(l))), ...single.map((l) => [l])]) {
       try {
-        const res = await translate(batch.map(latinize), tl);
+        const preferred = slFor(batch);
+        const script = scriptOf(batch[0]);
+        let res = await translate(batch.map(latinize), tl, preferred);
+        if (script !== 'latin' && !slFitsScript(res.sl, script)) {
+          const missing = batch.some((line, i) => {
+            const t = res.t[i] || '';
+            return !t || simplify(t) === simplify(latinize(line));
+          });
+          if (missing) res = await translate(batch.map(latinize), tl, slForScript(script, preferred));
+          if (!slFitsScript(res.sl, script)) res = { ...res, sl: slForScript(script, preferred) };
+        }
         batch.forEach((line, i) => {
           const c = cell(line);
           c.sl = res.sl;
-          c.r = isLatin(line) ? '' : res.r[i] || '';
+          if (isLatin(line)) c.r = '';
+          else if (scriptOf(line) === 'han') setHanR(c, res.r[i] || '');
+          else c.r = res.r[i] || '';
           const t = res.t[i] || '';
-          c.t[tl] = sameLang(res.sl, tl) || simplify(t) === simplify(latinize(line)) ? '' : t;
+          c.t[tl] = sameLang(c.sl, tl) || simplify(t) === simplify(latinize(line)) ? '' : t;
         });
         changed = true;
       } catch (e) {
@@ -370,12 +432,24 @@ async function handle({ key, lines, tl, force, roman }) {
   //    song is not asked again.
   const paused = (geminiStatus && geminiStatus.until) > Date.now();
   const gemLines = lines.filter(forGem);
+  const needHanR = (l) => askHan && !isLatin(l) && scriptOf(l) === 'han' && hanR(entry.lines[l]) === undefined;
   if (useGemini && force && paused) geminiCode = geminiStatus.code; // popup names the reason for the pause
-  if (useGemini && gemLines.length && (force || gemLines.some((l) => !gem(l))) && !paused) {
-    const res = await gemini(gemLines, tl, geminiKey, rm && rm.lang);
+  // Also re-ask when this song's Chinese romanization mode changed and this mode has no cached r yet.
+  if (useGemini && gemLines.length && (force || gemLines.some((l) => !gem(l)) || gemLines.some(needHanR)) && !paused) {
+    const res = await gemini(gemLines, tl, geminiKey, rm && rm.lang, !rm && askHan ? { mode, title, artist } : null);
     geminiCode = res.out ? 'ok' : res.code;
     if (res.out) {
-      gemLines.forEach((l, i) => { const c = cell(l); (c.g ||= {})[tl] = simplify(res.out[i]) === simplify(l) ? '' : res.out[i]; });
+      gemLines.forEach((l, i) => {
+        const c = cell(l);
+        if (force || !(c.g && tl in c.g)) (c.g ||= {})[tl] = simplify(res.out[i]) === simplify(l) ? '' : res.out[i];
+      });
+      if (askHan && res.lang && (res.lang === 'yue' || res.lang === 'zh' || res.lang === 'none')) entry.hanLang = res.lang;
+      if (askHan && res.rom) {
+        gemLines.forEach((l, i) => {
+          const r = res.rom[i] || '';
+          if (r && !isLatin(l) && scriptOf(l) === 'han') setHanR(cell(l), r);
+        });
+      }
       if (rm) { // romanized song: Gemini's language verdict and its original-script guesses
         entry.roman = { lang: res.lang === 'none' ? '' : ROMAN[res.lang] ? res.lang : rm.lang };
         gemLines.forEach((l, i) => {
@@ -391,10 +465,29 @@ async function handle({ key, lines, tl, force, roman }) {
     changed ||= !!res.out || res.code === 'mismatch';
     await setStatus(res);
   }
+  // The popup's language name ("Cantonese · ...") comes from each line's `sl`, which only a Google reply sets. Han lines that
+  // Gemini already romanized never reach Google, so they got no `sl` and the name was missing. Give them Gemini's verdict
+  // (also for entries cached before this), unless Gemini said the text is not Chinese.
+  if (askHan && (entry.hanLang === 'yue' || entry.hanLang === 'zh')) {
+    for (const l of lines) {
+      const c = entry.lines[l];
+      if (c && !c.sl && !isLatin(l) && scriptOf(l) === 'han') { c.sl = entry.hanLang === 'yue' ? 'yue' : 'zh-CN'; changed = true; }
+    }
+  }
 
   // 2. Google: romanization for non-Latin lines, and translation for anything Gemini didn't cover.
   //    Forced: every line Gemini didn't cover is translated again, ignoring cached (possibly empty) translations.
-  const ok = await google(lines.filter((l) => (!gem(l) && (force || !hasT(l))) || (!isLatin(l) && !(entry.lines[l] && 'r' in entry.lines[l]))), force);
+  const needR = (l) => !isLatin(l) && (scriptOf(l) === 'han' ? hanR(entry.lines[l]) === undefined : !(entry.lines[l] && 'r' in entry.lines[l]));
+  // Cached empty translations that were stored because Google mis-labelled a non-Latin line as the target language
+  // (or another Latin-script language) must be asked again; a leftover sl is also repaired when a real translation exists.
+  const badSl = (l) => !isLatin(l) && entry.lines[l] && entry.lines[l].sl && !slFitsScript(entry.lines[l].sl, scriptOf(l));
+  for (const l of lines) {
+    if (!badSl(l)) continue;
+    const c = entry.lines[l];
+    if (c.t && c.t[tl]) { c.sl = slForScript(scriptOf(l), slFor([l])); changed = true; }
+  }
+  const emptyBad = (l) => badSl(l) && entry.lines[l].t && tl in entry.lines[l].t && !entry.lines[l].t[tl] && !gem(l);
+  const ok = await google(lines.filter((l) => (!gem(l) && (force || !hasT(l) || emptyBad(l))) || needR(l)), force);
 
   // 3. Romanized Japanese without a Gemini guess: local hiragana guess for the "Original lyrics" line.
   if (rlang() === 'ja') {
@@ -432,7 +525,7 @@ async function handle({ key, lines, tl, force, roman }) {
     const c = entry.lines[l];
     const t = gem(l) ? c.g[tl] : c && c.t && tl in c.t ? c.t[tl] : undefined;
     if (t === undefined) continue;
-    results[l] = { r: c.r || '', t };
+    results[l] = { r: (scriptOf(l) === 'han' && hanR(c) !== undefined ? hanR(c) : (c.r || '')), t };
     if (isRom(l) && c.o && (c.og === 'gemini' || rlang() === 'ja')) {
       Object.assign(results[l], { o: c.o, og: c.og });
       if (c.og === 'gemini' || !guess) guess = c.og;
@@ -445,9 +538,8 @@ async function handle({ key, lines, tl, force, roman }) {
 // roman = 'ja' | 'ko' | 'zh' (v1.3.6): the lines look like a romanization of that language. The reply is then an object:
 // { lang: 'ja' | 'ko' | 'zh' | 'none', lines: [{ t: translation, o: the line rebuilt in the original script (a guess) }] }.
 const ROMAN_NAMES = { ja: 'Japanese (romaji)', ko: 'Korean (Revised Romanization or similar)', zh: 'Mandarin Chinese (pinyin)' };
-async function gemini(lines, tl, apiKey, roman) {
-  let lang = tl;
-  try { lang = `${new Intl.DisplayNames(['en'], { type: 'language' }).of(tl)} (${tl})`; } catch (e) { /* keep code */ }
+async function gemini(lines, tl, apiKey, roman, han) {
+  const lang = langLabel(tl);
   const body = roman ? {
     systemInstruction: { parts: [{ text:
       `You translate song lyrics into ${lang}. These lyrics are written in Latin letters and look like a romanization of ${ROMAN_NAMES[roman]}. ` +
@@ -466,6 +558,29 @@ async function gemini(lines, tl, apiKey, roman) {
         lang: { type: 'STRING', enum: ['ja', 'ko', 'zh', 'none'] },
         lines: { type: 'ARRAY', minItems: lines.length, maxItems: lines.length, items: { type: 'OBJECT', required: ['t', 'o'], propertyOrdering: ['t', 'o'],
           properties: { t: { type: 'STRING' }, o: { type: 'STRING' } } } },
+      } },
+    },
+  } : han ? {
+    systemInstruction: { parts: [{ text:
+      `You translate song lyrics into ${lang}. Translate naturally and faithfully, keeping the meaning, tone and imagery, ` +
+      'and use the context of the whole song. The input is a numbered list of lyric lines. Return a JSON object. ' +
+      '"lang": "yue" if the Chinese-character lines are Cantonese, "zh" if they are Mandarin, or "none" if they are not Chinese. ' +
+      `"lines": an array with exactly ${lines.length} objects, one per input line, in the same order, each with "t" = the translation ` +
+      `(if a line is already in ${lang}, return it unchanged) and "r" = a romanization for lines in Chinese characters, or "" otherwise. ` +
+      (han.mode === 'jyutping' ? 'For "r", use Jyutping (Cantonese), even if the lines look like Mandarin. ' :
+       han.mode === 'pinyin' ? 'For "r", use Hanyu Pinyin (Mandarin), even if the lines look like Cantonese. ' :
+       'For "r", use Jyutping when "lang" is "yue" and Hanyu Pinyin when "lang" is "zh". ') +
+      'Do not merge, split, add, drop or number lines.' }] },
+    contents: [{ role: 'user', parts: [{ text:
+      ((han.title || han.artist) ? `Song: ${han.title || ''} by ${han.artist || ''}\n` : '') +
+      lines.map((l, i) => `${i + 1}. ${l}`).join('\n') }] }],
+    generationConfig: {
+      temperature: 0.2,
+      responseMimeType: 'application/json',
+      responseSchema: { type: 'OBJECT', required: ['lang', 'lines'], propertyOrdering: ['lang', 'lines'], properties: {
+        lang: { type: 'STRING', enum: ['yue', 'zh', 'none'] },
+        lines: { type: 'ARRAY', minItems: lines.length, maxItems: lines.length, items: { type: 'OBJECT', required: ['t', 'r'], propertyOrdering: ['t', 'r'],
+          properties: { t: { type: 'STRING' }, r: { type: 'STRING' } } } },
       } },
     },
   } : {
@@ -509,6 +624,11 @@ async function gemini(lines, tl, apiKey, roman) {
       const ls = out && out.lines;
       if (Array.isArray(ls) && ls.length === lines.length && ls.every((x) => x && typeof x.t === 'string')) {
         return { out: ls.map((x) => x.t.trim()), orig: ls.map((x) => (typeof x.o === 'string' ? x.o.trim() : '')), lang: typeof out.lang === 'string' ? out.lang.toLowerCase() : '' };
+      }
+    } else if (han) {
+      const ls = out && out.lines;
+      if (Array.isArray(ls) && ls.length === lines.length && ls.every((x) => x && typeof x.t === 'string')) {
+        return { out: ls.map((x) => x.t.trim()), rom: ls.map((x) => (typeof x.r === 'string' ? x.r.trim() : '')), lang: typeof out.lang === 'string' ? out.lang.toLowerCase() : '' };
       }
     } else if (Array.isArray(out) && out.length === lines.length && out.every((s) => typeof s === 'string')) return { out: out.map((s) => s.trim()) };
   } catch (e) { /* fall through */ }
@@ -697,12 +817,14 @@ async function evict(idx, n, keep) {
 // Only the song's title, artist and duration are sent (to lrclib.net, without cookies). LRCLIB asks clients to identify
 // themselves; browsers don't let extensions set User-Agent, so its documented alternative header Lrclib-Client is used.
 // Results share the song LRU: lrc:<key> = { v, id, dur, synced } | { v, id, dur, plain } (kept until evicted) | { none: 1, dur, until } (7 days).
-// v = LRC_VER (1.3.6+). A found result from an older version is looked up again once when its lyrics are romanized
-// (before 1.3.6 a copy in the original script was not preferred) or not in the title's script (an English translation
-// from /api/get was kept). The song's translations are dropped only in that case, not for a cache already in script.
+// v = LRC_VER (now 4). A found result from an older version is looked up again once when its lyrics are romanized
+// (before 1.3.6 a copy in the original script was not preferred), or not in the title's script (an English translation
+// from /api/get was kept), or it is plain-only (1.3.12 now prefers a nearby synced record; a v 3 unsynced hit must
+// not hide that). The song's translations are dropped only in that case, not for a cache already in script. A v 4
+// plain entry, or any still-current synced entry, is kept.
 const LRCLIB = 'https://lrclib.net/api';
 const LRC_CLIENT = `Lyrics Translate & Romanize for Amazon Music v${chrome.runtime.getManifest().version} (https://github.com/NoodlesNom/lyrics-translate-for-amazon-music)`;
-const LRC_NONE_MS = 7 * 864e5, LRC_MAX_DIFF = 3, LRC_VER = 3;
+const LRC_NONE_MS = 7 * 864e5, LRC_MAX_DIFF = 3, LRC_SYNC_DIFF = 8, LRC_VER = 4;
 const lrcJobs = new Map();
 let lrcPauseUntil = 0; // after a 429: honor Retry-After
 
@@ -712,24 +834,30 @@ async function lrclib({ key, title, artist, duration }) {
   const { [lk]: hit } = await chrome.storage.local.get(lk);
   const cached = hit && !hit.none ? lrcLines(hit) : [];
   const kind = titleScript(title);
-  // Once per LRC_VER: a romanized copy, or lyrics that are not in the title's script. Right-script caches stay.
-  const stale = !!hit && !hit.none && hit.v !== LRC_VER && (!!detectRoman(cached).lang || (!!kind && !inTitleScript(cached, kind)));
+  // Once per LRC_VER: a romanized copy, lyrics not in the title's script, or a plain-only entry
+  // stored before we started taking a synced record within 8 s. Synced caches in the title's script stay.
+  const stale = !!hit && !hit.none && hit.v !== LRC_VER && (
+    !hit.synced || !!detectRoman(cached).lang || (!!kind && !inTitleScript(cached, kind))
+  );
   // Same title/artist but another duration (e.g. a live version) is looked up again.
   if (hit && !stale && (!hit.none || hit.until > Date.now()) && !(Math.abs((hit.dur || duration) - duration) > LRC_MAX_DIFF)) {
     await touch(key);
     return lrcView(hit);
   }
   if (lrcPauseUntil > Date.now()) return { status: 'error', retryMs: lrcPauseUntil - Date.now() };
-  if (!lrcJobs.has(key)) {
-    lrcJobs.set(key, lrcLookup(title, artist, duration).then(async (rec) => {
-      const dur = Math.round(duration);
+  const job = lrcJobs.get(key);
+  // An in-flight lookup for a different length must not be reused (e.g. slider 296 s, then the real 482 s).
+  if (job && !(Math.abs(job.duration - duration) > LRC_MAX_DIFF)) return job.promise;
+  const dur = Math.round(duration);
+  const started = { duration: dur };
+  started.promise = lrcLookup(title, artist, duration).then(async (rec) => {
       const value = rec ? (rec.syncedLyrics ? { v: LRC_VER, id: rec.id, dur, synced: rec.syncedLyrics } : { v: LRC_VER, id: rec.id, dur, plain: rec.plainLyrics }) : { none: 1, dur, until: Date.now() + LRC_NONE_MS };
       if (stale) await chrome.storage.local.remove('song:' + key); // translations of the copy being replaced
       await storeLrc(key, value);
       return lrcView(value);
-    }, (e) => ({ status: 'error', retryMs: e.retryMs || 0 })).finally(() => lrcJobs.delete(key)));
-  }
-  return lrcJobs.get(key);
+    }, (e) => ({ status: 'error', retryMs: e.retryMs || 0 })).finally(() => { if (lrcJobs.get(key) === started) lrcJobs.delete(key); });
+  lrcJobs.set(key, started);
+  return started.promise;
 }
 
 // found → also roman: 'ja' | 'ko' | 'zh' | '' and romanLines (the romanized lines) for romanized lyrics (see detectRoman).
@@ -787,30 +915,62 @@ function inTitleScript(lines, kind) {
 }
 
 // 1. /api/get with title, artist and duration (LRCLIB's own ±2 s match), checked again here.
-// 2. If that finds nothing, or only unsynced lyrics: /api/search (title + first artist); only close matches count:
-//    same normalized title and artist, duration within 3 s. Synced beats plain, then the closest duration.
+// 2. If that finds nothing, or only unsynced lyrics: /api/search (title + first artist). A record counts when the
+//    title and artist match and: a synced copy is within 3 s; failing that, any match within 3 s (including
+//    unsynced — a 5:20 live cut often has no timed lyrics, and a 5:12 studio timed file would mistime);
+//    failing that, the closest synced copy within 8 s.
 // 3. (1.3.6) If the chosen lyrics are romanized (romaji, Korean romanization, pinyin): another close match from the search
 //    results (the same /api/search call, made now if step 2 didn't need it) that is written in the original script wins,
-//    synced before plain, then the closest duration. No other data is sent.
+//    with the same duration windows as step 2. No other data is sent.
 // 4. If the Amazon title has a non-Latin letter and a close match is in that script, prefer it over a Latin/English one
-//    (an /api/get translation must not hide the original). Same lrcMatch rules; synced, then closest duration, among those
+//    (an /api/get translation must not hide the original). Same title/artist and duration windows, among those
 //    matches only. If none are in the title's script, step 3 still applies.
+function lrcSameSong(r, title, artist) {
+  if (!r || r.instrumental || !(r.syncedLyrics || r.plainLyrics) || typeof r.duration !== 'number') return false;
+  const t1 = r.trackName || r.name || '';
+  const sameTitle = fold(t1.replace(FEAT, '')) === fold(title.replace(FEAT, '')) || (!!baseTitle(title) && baseTitle(t1) === baseTitle(title));
+  const a = artists(artist).map(fold), b = artists(r.artistName).map(fold);
+  const sameArtist = fold(r.artistName) === fold(artist) || (!!a[0] && b.includes(a[0])) || (!!b[0] && a.includes(b[0]));
+  return sameTitle && sameArtist;
+}
+function lrcClose(r, title, artist, duration, maxDiff) {
+  return lrcSameSong(r, title, artist) && Math.abs(r.duration - duration) <= maxDiff;
+}
+function lrcMatch(r, title, artist, duration) {
+  return lrcClose(r, title, artist, duration, LRC_MAX_DIFF);
+}
+// Synced within 3 s first. A title+artist match within 3 s (including unsynced) is a stronger
+// signal that this is the same recording than a synced copy 4–8 s away (often a studio edit of a live cut).
+// Only if nothing is within 3 s do we take the closest synced record within 8 s.
+function pickLrc(cands, duration) {
+  const list = (cands || []).filter(Boolean);
+  const byDur = (a, b) => Math.abs(a.duration - duration) - Math.abs(b.duration - duration);
+  const close = (max) => (r) => Math.abs(r.duration - duration) <= max;
+  const exactSync = list.filter((r) => r.syncedLyrics && close(LRC_MAX_DIFF)(r)).sort(byDur);
+  if (exactSync[0]) return exactSync[0];
+  const exact = list.filter(close(LRC_MAX_DIFF)).sort(byDur);
+  if (exact[0]) return exact[0];
+  return list.filter((r) => r.syncedLyrics && close(LRC_SYNC_DIFF)(r)).sort(byDur)[0] || null;
+}
+function lrcPool(r, duration) {
+  if (!r || typeof r.duration !== 'number') return false;
+  return Math.abs(r.duration - duration) <= (r.syncedLyrics ? LRC_SYNC_DIFF : LRC_MAX_DIFF);
+}
 async function lrcLookup(title, artist, duration) {
   let best = null, list = null;
   const search = () => lrcFetch('/search', { track_name: title, artist_name: artists(artist)[0] || artist });
-  const byQuality = (a, b) => (!!b.syncedLyrics - !!a.syncedLyrics) || Math.abs(a.duration - duration) - Math.abs(b.duration - duration);
   const got = await lrcFetch('/get', { track_name: title, artist_name: artist, duration: Math.round(duration) });
-  if (lrcMatch(got, title, artist, duration)) best = got;
-  if (!(best && best.syncedLyrics)) {
+  if (lrcSameSong(got, title, artist) && lrcPool(got, duration)) best = got;
+  const exactSync = best && best.syncedLyrics && Math.abs(best.duration - duration) <= LRC_MAX_DIFF;
+  if (!exactSync) {
     try {
       list = await search();
     } catch (e) {
       if (best) return best;
       throw e;
     }
-    const cands = (Array.isArray(list) ? list : []).filter((r) => lrcMatch(r, title, artist, duration));
-    cands.sort(byQuality);
-    if (cands[0] && (cands[0].syncedLyrics || !best)) best = cands[0];
+    const picked = pickLrc([best, ...(Array.isArray(list) ? list : [])].filter((r) => lrcSameSong(r, title, artist)), duration);
+    if (picked) best = picked;
   }
   const kind = titleScript(title);
   if (kind) {
@@ -819,21 +979,20 @@ async function lrcLookup(title, artist, duration) {
     }
     const seen = new Set();
     const inScript = [best, ...(Array.isArray(list) ? list : [])].filter((r) => {
-      if (!r || (r.id != null && seen.has(r.id)) || !lrcMatch(r, title, artist, duration) || !inTitleScript(lrcLines(r), kind)) return false;
+      if (!r || (r.id != null && seen.has(r.id)) || !lrcSameSong(r, title, artist) || !lrcPool(r, duration) || !inTitleScript(lrcLines(r), kind)) return false;
       if (r.id != null) seen.add(r.id);
       return true;
     });
-    inScript.sort(byQuality);
-    if (inScript[0]) return inScript[0];
+    const picked = pickLrc(inScript, duration);
+    if (picked) return picked;
   }
   const roman = best ? detectRoman(lrcLines(best)).lang : '';
   if (!roman) return best;
   if (!list) {
     try { list = await search(); } catch (e) { return best; }
   }
-  const native = (Array.isArray(list) ? list : []).filter((r) => r.id !== best.id && lrcMatch(r, title, artist, duration) && nativeScript(lrcLines(r), roman));
-  native.sort(byQuality);
-  return native[0] || best;
+  const native = (Array.isArray(list) ? list : []).filter((r) => r.id !== best.id && lrcSameSong(r, title, artist) && lrcPool(r, duration) && nativeScript(lrcLines(r), roman));
+  return pickLrc(native, duration) || best;
 }
 
 async function lrcFetch(path, params) {
@@ -859,15 +1018,6 @@ const fold = (s) => (s || '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCa
 const FEAT = /\s*[([]\s*(?:feat|ft|featuring|with)\b[^)\]]*[)\]]|\s+(?:feat|ft|featuring)\.?\s.*$/i;
 const baseTitle = (t) => fold((t || '').replace(FEAT, '').replace(/\s+-\s+.*$/, '').replace(/\s*[([][^)\]]*[)\]]/g, ''));
 const artists = (s) => (s || '').split(/\s*(?:,|&|\/|;|\+|\u3001|\bx\b|\band\b|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b)\s*/i).map((a) => a.trim()).filter(Boolean);
-function lrcMatch(r, title, artist, duration) {
-  if (!r || r.instrumental || !(r.syncedLyrics || r.plainLyrics) || typeof r.duration !== 'number') return false;
-  if (Math.abs(r.duration - duration) > LRC_MAX_DIFF) return false;
-  const t1 = r.trackName || r.name || '';
-  const sameTitle = fold(t1.replace(FEAT, '')) === fold(title.replace(FEAT, '')) || (!!baseTitle(title) && baseTitle(t1) === baseTitle(title));
-  const a = artists(artist).map(fold), b = artists(r.artistName).map(fold);
-  const sameArtist = fold(r.artistName) === fold(artist) || (!!a[0] && b.includes(a[0])) || (!!b[0] && a.includes(b[0]));
-  return sameTitle && sameArtist;
-}
 
 // Synced LRC → [[seconds, text], ...] sorted by time. Handles several stamps per line, [offset:±ms] and word stamps.
 function parseLrc(text) {

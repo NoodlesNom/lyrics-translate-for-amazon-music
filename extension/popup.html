@@ -29,6 +29,7 @@
   .status { margin: 0; font-size: 11px; line-height: 1.35; color: rgba(255,255,255,.6); overflow-wrap: anywhere; }
   .now { margin: 0 0 8px; padding: 7px 9px 8px; border: 1px solid #262b2d; border-radius: 8px; background: #151819; }
   .now > * + * { margin-top: 2px; }
+  #hanRomRow { margin-top: 6px; }
   #song .t { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
   #song .sep { display: none; }
   #force { display: block; width: 100%; margin-top: 5px; padding: 3px 4px; background: #1c1f20; color: #fff; border: 1px solid #3a3f41; border-radius: 6px; font: inherit; font-size: 12.5px; cursor: pointer; }
@@ -71,7 +72,7 @@
       <option value="nl">Dutch</option><option value="pl">Polish</option><option value="sv">Swedish</option>
       <option value="tr">Turkish</option><option value="uk">Ukrainian</option><option value="ru">Russian</option>
       <option value="ja">Japanese</option><option value="ko">Korean</option><option value="zh-CN">Chinese (Simplified)</option>
-      <option value="zh-TW">Chinese (Traditional)</option><option value="ar">Arabic</option><option value="he">Hebrew</option>
+      <option value="zh-TW">Chinese (Traditional)</option><option value="yue">Cantonese (Traditional)</option><option value="ar">Arabic</option><option value="he">Hebrew</option>
       <option value="hi">Hindi</option><option value="th">Thai</option><option value="vi">Vietnamese</option>
       <option value="id">Indonesian</option><option value="tl">Filipino</option>
     </select>
@@ -87,6 +88,13 @@
     <div id="gstate" class="status" data-state="gray"><span class="dot"></span><span id="glabel"></span><a id="setkey" href="#" hidden>Set key</a></div>
     <div id="song" class="status">This song: nothing playing in Amazon Music.</div>
     <div id="lrcNote" class="status note" hidden></div>
+    <label class="field" id="hanRomRow" hidden title="Han characters alone cannot tell Cantonese from Mandarin. Auto lets the translator decide. This choice is only for this song.">Chinese romanization
+    <select id="hanRom">
+      <option value="auto">Auto</option>
+      <option value="pinyin">Pinyin (Mandarin)</option>
+      <option value="jyutping">Jyutping (Cantonese)</option>
+    </select>
+    </label>
     <button id="force" disabled title="Open a song's lyrics in Amazon Music first">Translate this song</button>
     <div id="forceMsg" class="status"></div>
   </section>
@@ -101,11 +109,11 @@
     <label class="chk" title="Show original lyrics"><input type="checkbox" id="orig">Original lyrics</label>
     <label class="chk" title="Show floating button"><input type="checkbox" id="float">Floating button</label>
   </div>
-  <label class="chk" title="When Amazon has no lyrics for a song, look it up on LRCLIB (lrclib.net) and show them in Amazon's full view, where its lyrics normally appear"><input type="checkbox" id="lrclib">Find lyrics when Amazon has none</label>
+  <label class="chk" title="When Amazon has no lyrics for a song, or they end well before the song does, look it up on LRCLIB (lrclib.net) and show them in Amazon's full view, where its lyrics normally appear"><input type="checkbox" id="lrclib">Find lyrics when Amazon has none or they end early</label>
   <div class="foot">
     <div id="updRow" class="status" hidden><span id="updCur"></span><span id="updMsg"></span> · <button id="updBtn" title="Unpacked copy: ask GitHub for the latest version number">Check for updates</button></div>
     <div id="counter" class="status" title="Per translator: songs fully translated into the selected language"></div>
-    <p class="privacy">Lyric lines are sent to Google (Translate, or Gemini if chosen) to be translated. For songs Amazon has no lyrics for, the title, artist and duration are sent to LRCLIB.<span id="updPriv" hidden> This unpacked copy asks GitHub for the latest version number about once a day.</span></p>
+    <p class="privacy">Lyric lines are sent to Google (Translate, or Gemini if chosen) to be translated. For songs Amazon has no lyrics for, or whose lyrics end early, the title, artist and duration are sent to LRCLIB.<span id="updPriv" hidden> This unpacked copy asks GitHub for the latest version number about once a day.</span></p>
   </div>
   </div></main>
   <script src="popup.js"></script>

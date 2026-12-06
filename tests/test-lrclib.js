@@ -24,7 +24,7 @@ const SEARCH = {
   'Tin Roof (Test)': [rec(10, 'Tin Roof (Test)', 'Mock Singer', 195, { synced: SYNCED }),          // duration 15 s off
     rec(11, 'Tin Roof (Test)', 'Other Band', 180, { synced: SYNCED }),                              // other artist
     rec(12, 'Tin Roof (Test) (feat. Guest)', 'Mock Singer', 181.3, { plain: PLAIN })],             // close match, plain
-  'Far Off (Test)': [rec(20, 'Far Off (Test)', 'Mock Singer', 184.5, { synced: SYNCED })],          // 4.5 s off → rejected
+  'Far Off (Test)': [rec(20, 'Far Off (Test)', 'Mock Singer', 170, { synced: SYNCED })],            // 10 s off → still rejected
   'Split Signal (Test)': [rec(3, 'Split Signal (Test)', 'Mock Singer, Guest', 200, { plain: PLAIN }),
     rec(30, 'Split Signal', 'Mock Singer', 199.2, { synced: SYNCED })],                             // …but search has synced
 };
@@ -39,6 +39,22 @@ const MOSTLY_EN = ['[00:02.00]Harbor bells are ringing low', '[00:06.00]紙の�
   '[00:32.00]Salt and pine along the shore'].join('\n');
 GET['Porch Light (Test)'] = rec(40, 'Porch Light (Test)', 'Mock Singer', 200, { synced: HOMO });
 GET['Harbor Bells (Test)'] = rec(41, 'Harbor Bells (Test)', 'Mock Singer', 200, { synced: MOSTLY_EN });
+const WIDE_SYNC = ['[00:02.00]Placeholder wide 1', '[00:08.00]Placeholder wide 2', '[00:14.00]Placeholder wide 3',
+  '[00:20.00]Placeholder wide 4', '[00:26.00]Placeholder wide 5'].join('\n');
+const EXACT_SYNC = ['[00:02.00]Placeholder exact 1', '[00:08.00]Placeholder exact 2', '[00:14.00]Placeholder exact 3',
+  '[00:20.00]Placeholder exact 4'].join('\n');
+GET['Near Window (Test)'] = rec(50, 'Near Window (Test)', 'Mock Singer', 320, { plain: PLAIN });
+SEARCH['Near Window (Test)'] = [rec(50, 'Near Window (Test)', 'Mock Singer', 320, { plain: PLAIN }),
+  rec(51, 'Near Window (Test)', 'Mock Singer', 315, { synced: WIDE_SYNC })];
+GET['Near Exact (Test)'] = rec(52, 'Near Exact (Test)', 'Mock Singer', 320, { plain: PLAIN });
+SEARCH['Near Exact (Test)'] = [rec(52, 'Near Exact (Test)', 'Mock Singer', 320, { plain: PLAIN }),
+  rec(53, 'Near Exact (Test)', 'Mock Singer', 323, { synced: EXACT_SYNC }),
+  rec(54, 'Near Exact (Test)', 'Mock Singer', 314, { synced: WIDE_SYNC })];
+GET['Near Plain (Test)'] = rec(55, 'Near Plain (Test)', 'Mock Singer', 320, { plain: PLAIN });
+SEARCH['Near Plain (Test)'] = [rec(55, 'Near Plain (Test)', 'Mock Singer', 320, { plain: PLAIN }),
+  rec(56, 'Near Plain (Test)', 'Mock Singer', 330, { synced: WIDE_SYNC })];
+GET['Near Wide Only (Test)'] = rec(57, 'Near Wide Only (Test)', 'Mock Singer', 400, { plain: PLAIN });
+SEARCH['Near Wide Only (Test)'] = [rec(58, 'Near Wide Only (Test)', 'Mock Singer', 315, { synced: WIDE_SYNC })];
 const JA = { '紙の月が川に浮かぶ': ['A paper moon floats on the river', 'Kami no tsuki ga kawa ni ukabu'], 'ランプの下で名前を呼んだ': ['I called your name under the lamp', 'Ranpu no shita de namae o yonda'] };
 
 let lmode = 'ok', lReqs = [];
@@ -361,7 +377,7 @@ const near = (a, b, tol = 12) => Math.abs(a - b) <= tol;
   check('match: unsynced (plain) lyrics → all lines white, no highlight, scrollable box', (await page.locator('.amlt-stage-on').count()) === 0 && S.lines.every((l) => l.color === 'rgb(255, 255, 255)'), JSON.stringify(S.lines.map((l) => l.color)));
   await go('song=11&stagehref=tracks', 4000);
   let c11 = (await local(lrcKey(11)))[lrcKey(11)];
-  check('match: /api/get answer 10 s off and search answer 4.5 s off both rejected → nothing shown', !(await ours(page)) && lReqs.length === 2, JSON.stringify(lReqs.map((r) => r.path)));
+  check('match: /api/get answer 10 s off and search answer 10 s off both rejected → nothing shown', !(await ours(page)) && lReqs.length === 2, JSON.stringify(lReqs.map((r) => r.path)));
   const days = c11 && (c11.until - Date.now()) / 864e5;
   check('cache: "not found" marker stored with ~7-day expiry', c11 && c11.none === 1 && days > 6.9 && days <= 7, JSON.stringify(c11));
   await go('song=11&stagehref=tracks', 3000);
@@ -473,6 +489,64 @@ const near = (a, b, tol = 12) => Math.abs(a - b) <= tol;
   n = await note();
   check('(v1.3.3) …popup is truthful: "English · Already in English, no translation needed"', n.song === 'This song: Porch Light (Test) by Mock Singer · English · Already in English, no translation needed', JSON.stringify(n));
   check('(v1.3.3) …other songs\' cache entries untouched', JSON.stringify((await local('song:asin:B0MOCK0009'))['song:asin:B0MOCK0009']) === keep);
+
+  // ---------- 1.3.12: a close match (including unsynced) beats a synced record only inside the 8 s window ----------
+  await go('song=20&stagehref=tracks', 4000);
+  S = await stageInfo(page);
+  const c20 = (await local(lrcKey(20)))[lrcKey(20)];
+  check('close plain wins: 320 s track, plain at 320 and synced at 315 → the 320 s plain record (same recording), cache stores the asked 320 s',
+    S && S.plain && S.n === 3 && S.credit === 'Lyrics from LRCLIB · not synced' && c20 && c20.id === 50 && c20.dur === 320 && c20.plain && !c20.synced,
+    JSON.stringify({ n: S && S.n, first: S && S.lines[0] && S.lines[0].text, credit: S && S.credit, cache: c20 && { id: c20.id, dur: c20.dur, plain: !!c20.plain, synced: !!c20.synced } }));
+  await go('song=21&stagehref=tracks', 4000);
+  S = await stageInfo(page);
+  const c21 = (await local(lrcKey(21)))[lrcKey(21)];
+  check('exact sync wins: synced at 323 s (within 3 s) beats synced at 314 s (within 8 s) and a closer plain at 320 s',
+    S && !S.plain && S.n === 4 && S.lines[0] && S.lines[0].text === 'Placeholder exact 1' && c21 && c21.id === 53 && c21.dur === 320,
+    JSON.stringify({ n: S && S.n, first: S && S.lines[0] && S.lines[0].text, cache: c21 && { id: c21.id, dur: c21.dur } }));
+  await go('song=22&stagehref=tracks', 4000);
+  S = await stageInfo(page);
+  const c22 = (await local(lrcKey(22)))[lrcKey(22)];
+  check('no synced within 8 s: plain at 320 s is used (synced at 330 s is ignored)',
+    S && S.plain && S.n === 3 && S.credit === 'Lyrics from LRCLIB · not synced' && c22 && c22.id === 55 && c22.dur === 320 && c22.plain && !c22.synced,
+    JSON.stringify({ n: S && S.n, credit: S && S.credit, cache: c22 && { id: c22.id, dur: c22.dur, plain: !!c22.plain, synced: !!c22.synced } }));
+  await go('song=23&stagehref=tracks', 4000);
+  S = await stageInfo(page);
+  const c23 = (await local(lrcKey(23)))[lrcKey(23)];
+  check('wide sync only: 320 s track, no record within 3 s, synced at 315 s → the 315 s synced record',
+    S && !S.plain && S.n === 5 && S.lines[0] && S.lines[0].text === 'Placeholder wide 1' && c23 && c23.id === 58 && c23.dur === 320 && c23.synced,
+    JSON.stringify({ n: S && S.n, first: S && S.lines[0] && S.lines[0].text, credit: S && S.credit, cache: c23 && { id: c23.id, dur: c23.dur, synced: !!c23.synced } }));
+
+  // An unsynced entry left by the earlier 1.3.12 build (cache v 3, duration still 320 s) must be looked up again.
+  await sw.evaluate(async (plain) => {
+    const k = 'asin:B0MOCK0020', { idx = {} } = await chrome.storage.local.get('idx');
+    idx[k] = Date.now();
+    await chrome.storage.local.set({ ['lrc:' + k]: { v: 3, id: 50, dur: 320, plain }, idx });
+  }, PLAIN);
+  lReqs = [];
+  await go('song=20&stagehref=tracks', 4000);
+  S = await stageInfo(page);
+  const c20b = (await local(lrcKey(20)))[lrcKey(20)];
+  check('stale plain cache (v 3): unsynced 320 s entry is looked up again and kept as the 320 s plain record (v 4)',
+    S && S.plain && S.n === 3 && c20b && c20b.id === 50 && c20b.v === 4 && c20b.dur === 320 && c20b.plain && !c20b.synced && lReqs.length >= 1,
+    JSON.stringify({ n: S && S.n, credit: S && S.credit, reqs: lReqs.map((r) => r.path), cache: c20b && { id: c20b.id, v: c20b.v, dur: c20b.dur, plain: !!c20b.plain, synced: !!c20b.synced } }));
+  lReqs = [];
+  await go('song=20&stagehref=tracks', 3000);
+  check('stale plain cache: replay of the new v 4 plain entry → 0 requests', lReqs.length === 0, `reqs=${lReqs.length}`);
+  await sw.evaluate(async (synced) => {
+    const k = 'asin:B0MOCK0020', { idx = {} } = await chrome.storage.local.get('idx');
+    idx[k] = Date.now();
+    await chrome.storage.local.set({ ['lrc:' + k]: { v: 3, id: 51, dur: 320, synced }, idx });
+  }, WIDE_SYNC);
+  lReqs = [];
+  await go('song=20&stagehref=tracks', 3000);
+  S = await stageInfo(page);
+  check('v 3 synced cache is kept (not re-looked-up)', lReqs.length === 0 && S && !S.plain && S.n === 5, `reqs=${lReqs.length} n=${S && S.n}`);
+  lReqs = [];
+  await go('song=22&stagehref=tracks', 3000);
+  S = await stageInfo(page);
+  const c22b = (await local(lrcKey(22)))[lrcKey(22)];
+  check('fresh plain cache (v 4): still used on replay, no second request', lReqs.length === 0 && S && S.plain && c22b && c22b.v === 4 && c22b.plain && !c22b.synced,
+    JSON.stringify({ reqs: lReqs.length, credit: S && S.credit, cache: c22b && { v: c22b.v, id: c22b.id, plain: !!c22b.plain } }));
 
   check('no page errors', errors.length === 0, errors.join(' | '));
   await ctx.close();

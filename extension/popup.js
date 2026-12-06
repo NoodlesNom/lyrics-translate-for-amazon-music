@@ -3,6 +3,17 @@ const DEFAULTS = { tl: 'en', rom: true, trans: true, orig: false, translator: ''
 const TOGGLES = ['rom', 'trans', 'orig', 'float', 'lrclib'];
 const FALLBACK = { quota: 'quota hit', timeout: 'timed out', error: 'error', mismatch: 'unexpected reply', badkey: 'rejected the key' };
 const $ = (id) => document.getElementById(id);
+const looksChinese = (lines) => {
+  let han = 0, other = 0;
+  const nonLatin = /[^\P{L}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
+  for (const l of lines || []) {
+    if (/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(l)) return false;
+    if (/\p{Script=Han}/u.test(l)) han++;
+    else if (nonLatin.test(l)) other++;
+  }
+  return han > 0 && han > other;
+};
+let hanRomKey = '';
 
 const ago = (ms) => {
   const m = Math.floor(ms / 60000);
@@ -49,6 +60,18 @@ async function findSong() {
   $('lrcNote').hidden = !kind;
   $('lrcNote').textContent = romanNote(song, kind) || NOTES[kind] || '';
   $('lrcNote').dataset.kind = kind;
+  await showHanRom(song);
+}
+async function showHanRom(song) {
+  const row = $('hanRomRow');
+  const show = !!(song && song.key && looksChinese(song.lines));
+  row.hidden = !show;
+  if (!show) { hanRomKey = ''; return; }
+  if (hanRomKey === song.key) return;
+  hanRomKey = song.key;
+  const stored = await chrome.storage.local.get('hanRom:' + song.key);
+  const v = stored['hanRom:' + song.key];
+  $('hanRom').value = (v === 'pinyin' || v === 'jyutping') ? v : 'auto';
 }
 // "This song: <title> by <artist>" (at most 2 lines, full text in the tooltip), then the language/translation state on its
 // own line. The element's text stays "This song: <title> by <artist> · <state>" (the separator is only hidden visually).
@@ -97,15 +120,34 @@ async function describe({ key, lines, pending, failed, roman, cached: fromStore 
   const gemOn = !!geminiKey && $('translator').value === 'gemini' && !(entry.noGemini && entry.noGemini[tl]);
   const langs = {}, used = new Set();
   let served = 0, translated = 0, untranslated = 0; // untranslated: lines in another language without a translation
+  // Same script test as background.js: a look-alike Cyrillic/Greek letter in an English line is not "non-Latin".
+  const NON_LATIN = /[^\P{L}\p{Script=Latin}\p{Script=Common}\p{Script=Inherited}]/u;
+  const LOOKALIKE = new Map('аa еe оo рp сc уy хx іi јj ѕs ԁd ԛq ԝw һh ӏl АA ВB ЕE КK МM НH ОO РP СC ТT ХX ІI ЈJ ЅS ҮY ΑA ΒB ΕE ΖZ ΗH ΙI ΚK ΜM ΝN ΟO ΡP ΤT ΥY ΧX οo ιi νv κk ρp'
+    .split(' ').map((p) => [...p]));
+  const latinize = (line) => {
+    const letters = [...line].filter((c) => /\p{L}/u.test(c));
+    const foreign = letters.filter((c) => NON_LATIN.test(c));
+    if (!foreign.length || foreign.length * 2 >= letters.length || !foreign.every((c) => LOOKALIKE.has(c))) return line;
+    return [...line].map((c) => LOOKALIKE.get(c) || c).join('');
+  };
+  const nonLatin = (l) => NON_LATIN.test(latinize(l));
+  const latinSl = (sl) => /^(en|es|fr|de|it|pt|nl|sv|da|nb|no|fi|pl|cs|sk|ro|hu|tr|id|ms|vi|ca|eu|gl|cy|ga|af|sw|la)\b/i.test(sl || '');
+  let hasNonLatin = false;
   for (const l of lines) {
     const c = entry.lines[l] || {};
     const fromGem = gemOn && c.g && tl in c.g;
     const t = fromGem ? c.g[tl] : c.t && c.t[tl];
-    const lang = c.sl || (t === '' ? tl : ''); // Gemini leaves lines already in the target language unchanged
+    // Han lines Gemini romanized itself have no per-line `sl` (older builds never stored one): use Gemini's verdict for the song.
+    const hanSl = entry.hanLang === 'yue' ? 'yue' : entry.hanLang === 'zh' ? 'zh-CN' : '';
+    const han = /\p{Script=Han}/u.test(l);
+    if (nonLatin(l)) hasNonLatin = true;
+    // Do not treat a non-Latin line as the target language: Google sometimes reports "en" for Han text.
+    let lang = c.sl && !(nonLatin(l) && latinSl(c.sl)) ? c.sl : '';
+    if (!lang) lang = (hanSl && han ? hanSl : '') || (t === '' && !nonLatin(l) ? tl : '');
     if (lang) langs[langName(lang)] = (langs[langName(lang)] || 0) + 1;
     if (t !== undefined) served++;
     if (t) { used.add(fromGem ? 'Gemini' : 'Google'); translated++; }
-    else if (t === '' && c.sl && !sameLang(c.sl, tl)) untranslated++;
+    else if (t === '' && c.sl && !sameLang(c.sl, tl) && !(nonLatin(l) && latinSl(c.sl))) untranslated++;
   }
   // Same-language marker has no lyric lines stored. It is still "already in" the target language.
   if (!served && skip && skip.tl && skip.tl[tl] && !(roman && roman.lang)) {
@@ -119,6 +161,7 @@ async function describe({ key, lines, pending, failed, roman, cached: fromStore 
   const state = pending ? 'Translating…' : failed ? 'Some lines failed, retrying' : !served ? 'Not translated yet'
     // romanized LRCLIB lyrics (1.3.6) are never "already in" the target language: their lines just got no translation
     : !used.size && untranslated && roman && roman.lang ? `Romanized lyrics, no translation available${cached}`
+    : !used.size && hasNonLatin ? `Not translated yet`
     : !used.size ? `Already in ${langName(tl)}, no translation needed`
     : translated * 4 <= served ? `Mostly ${langName(tl)} · translated ${translated} line${translated === 1 ? '' : 's'} with ${by}${cached}`
     : `Translated with ${by}${cached}`;
@@ -203,6 +246,12 @@ const showTranslator = async (value) => {
 $('tl').addEventListener('change', (e) => { chrome.storage.sync.set({ tl: e.target.value }); refresh(); });
 $('translator').addEventListener('change', (e) => { chrome.storage.sync.set({ translator: e.target.value }); refresh(); });
 $('size').addEventListener('change', (e) => chrome.storage.sync.set({ size: Number(e.target.value) }));
+$('hanRom').addEventListener('change', (e) => {
+  if (!hanRomKey) return;
+  const v = e.target.value;
+  if (v === 'auto') chrome.storage.local.remove('hanRom:' + hanRomKey);
+  else chrome.storage.local.set({ ['hanRom:' + hanRomKey]: v });
+});
 for (const k of TOGGLES) $(k).addEventListener('change', (e) => chrome.storage.sync.set({ [k]: e.target.checked }));
 // In the page's floating panel (iframe): Esc closes it, and the panel is sized to fit the content (content.js caps it to
 // the window; below that cap only #main scrolls).
